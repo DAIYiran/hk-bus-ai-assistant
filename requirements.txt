@@ -1,0 +1,5 @@
+fastapi>=0.100,<1
+uvicorn
+httpx
+zhconv
+pydantic>=2,<3

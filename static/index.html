@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-HK">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>香港巴士 AI 助手</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell header-content">
+      <div>
+        <h1>香港巴士 AI 助手</h1>
+        <p>數據來源 · <a href="https://data.gov.hk/">DATA.GOV.HK</a> 九巴 + 城巴</p>
+      </div>
+      <span id="mode" class="mode" role="status">正在確認模式</span>
+    </div>
+  </header>
+  <main class="shell">
+    <section class="examples" aria-labelledby="examples-title">
+      <h2 id="examples-title">快捷提問</h2>
+      <div id="examples" class="chips"></div>
+    </section>
+    <section id="conversation" class="conversation" aria-label="對話記錄"></section>
+    <form id="composer" class="composer">
+      <label class="sr-only" for="message">巴士查詢</label>
+      <input id="message" name="message" required autocomplete="off" placeholder="輸入路線、站名或目的地">
+      <button type="submit" class="primary">送出</button>
+    </form>
+  </main>
+</body>
+</html>
