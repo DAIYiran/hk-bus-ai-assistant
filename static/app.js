@@ -10,6 +10,13 @@ const examples = [
   "1A 到尖沙咀碼頭還有幾分鐘？", "查城巴 720 路線", "101 聯營路線",
   "旺角站有什麼車快到", "A21 去機場",
 ];
+const locate = document.querySelector("#locate");
+const clearLocation = document.querySelector("#clear-location");
+const locationStatus = document.querySelector("#location-status");
+const nearbyStops = document.querySelector("#nearby-stops");
+const locationPrompt = locationStatus.textContent;
+let currentLocation = null;
+let locationVersion = 0;
 
 function element(tag, className, content) {
   const node = document.createElement(tag);
@@ -186,7 +193,7 @@ function routeCard(initial, initialStops, joint) {
   return card;
 }
 
-function stopCard(stop, rows) {
+function stopCard(stop, rows, distance) {
   const card = element("section", "card");
   const heading = element("h3", "card-heading");
   heading.append(badge(stop.operator), document.createTextNode(stopName(stop)));
@@ -206,6 +213,15 @@ function stopCard(stop, rows) {
     render(data.stop_etas);
     warnings(output, data.warnings);
   }));
+  if (distance != null) {
+    refresh.className = "card-heading nearby-stop";
+    refresh.replaceChildren(
+      badge(stop.operator), document.createTextNode(stopName(stop)),
+      element("span", "distance", `${distance} 米 · 查班次`),
+    );
+    card.append(refresh, output);
+    return card;
+  }
   const controls = element("div", "controls");
   controls.append(refresh);
   card.append(heading, output, controls);
@@ -246,7 +262,7 @@ async function send(message) {
     const reply = await api("/api/chat", {}, {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({message}),
+      body: JSON.stringify({message, ...currentLocation}),
     });
     mode.textContent = modes[reply.mode];
     answer.replaceChildren();
@@ -259,7 +275,75 @@ async function send(message) {
   }
 }
 
+async function showNearby(latitude, longitude, label, version) {
+  currentLocation = {latitude, longitude};
+  locationStatus.textContent = `${label} · 正在查詢附近車站…`;
+  nearbyStops.replaceChildren();
+  nearbyStops.setAttribute("aria-busy", "true");
+  try {
+    const data = await api("/api/stops/nearby", {lat: latitude, lng: longitude});
+    if (version !== locationVersion) return;
+    if (data.nearby_stops.length) {
+      locationStatus.textContent = `${label} · 找到 ${data.nearby_stops.length} 個附近車站`;
+      for (const {stop, distance_m} of data.nearby_stops) {
+        nearbyStops.append(stopCard(stop, [], distance_m));
+      }
+    } else {
+      locationStatus.textContent = data.warnings.length
+        ? `${label} · 暫時無法確認附近車站。`
+        : `${label} · 附近找不到香港巴士站，你可能不在香港境內。`;
+    }
+    warnings(nearbyStops, data.warnings);
+  } catch (error) {
+    if (version !== locationVersion) return;
+    locationStatus.textContent = `${label} · 查詢附近車站失敗，請再試一次。`;
+  } finally {
+    if (version === locationVersion) nearbyStops.setAttribute("aria-busy", "false");
+  }
+}
+
+locate.addEventListener("click", () => {
+  const version = ++locationVersion;
+  clearLocation.hidden = false;
+  currentLocation = null;
+  nearbyStops.replaceChildren();
+  nearbyStops.setAttribute("aria-busy", "false");
+  if (!navigator.geolocation) {
+    locationStatus.textContent = "此瀏覽器無法提供定位，可以選擇香港示例位置。";
+    return;
+  }
+  locationStatus.textContent = "正在向瀏覽器取得位置…";
+  navigator.geolocation.getCurrentPosition(({coords}) => {
+    if (version === locationVersion) showNearby(coords.latitude, coords.longitude, "目前位置", version);
+  }, error => {
+    if (version !== locationVersion) return;
+    locationStatus.textContent = error.code === 1
+      ? "未獲定位權限，可以在瀏覽器允許定位或選擇香港示例位置。"
+      : "暫時無法取得位置，請重試或選擇香港示例位置。";
+  }, {timeout: 12000});
+});
+
+clearLocation.addEventListener("click", () => {
+  locationVersion += 1;
+  currentLocation = null;
+  clearLocation.hidden = true;
+  locationStatus.textContent = locationPrompt;
+  nearbyStops.replaceChildren();
+  nearbyStops.setAttribute("aria-busy", "false");
+  locate.focus();
+});
+
+for (const [name, lat, lng] of [
+  ["尖沙咀", 22.2946, 114.1695], ["旺角", 22.3193, 114.1694], ["中環", 22.2819, 114.1585],
+]) {
+  document.querySelector("#location-examples").append(button(name, () => {
+    clearLocation.hidden = false;
+    showNearby(lat, lng, `${name}示例位置`, ++locationVersion);
+  }));
+}
+
 for (const example of examples) document.querySelector("#examples").append(button(example, () => send(example)));
+document.querySelector("#nearby-question").addEventListener("click", event => send(event.currentTarget.textContent));
 composer.addEventListener("submit", event => {
   event.preventDefault();
   const message = input.value.trim();

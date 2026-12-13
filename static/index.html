@@ -18,9 +18,21 @@
     </div>
   </header>
   <main class="shell">
+    <section class="location-panel card" aria-labelledby="location-title">
+      <h2 id="location-title">附近車站</h2>
+      <div class="controls">
+        <button type="button" id="locate" class="primary">定位附近車站</button>
+        <button type="button" id="clear-location" hidden>清除定位</button>
+      </div>
+      <p id="location-status" class="muted" role="status">允許瀏覽器提供位置，或選擇香港示例位置。</p>
+      <div id="location-examples" class="chips" aria-label="香港示例位置"></div>
+      <div id="nearby-stops" class="nearby-stops" aria-live="polite"></div>
+    </section>
     <section class="examples" aria-labelledby="examples-title">
       <h2 id="examples-title">快捷提問</h2>
-      <div id="examples" class="chips"></div>
+      <div id="examples" class="chips">
+        <button type="button" id="nearby-question">附近有什麼車快到</button>
+      </div>
     </section>
     <section id="conversation" class="conversation" aria-label="對話記錄"></section>
     <form id="composer" class="composer">

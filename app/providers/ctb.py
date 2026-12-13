@@ -54,17 +54,18 @@ class CtbProvider(_OpenBusProvider):
                 for (sequence, _), stop in zip(ordered, stops)
             ]
 
+    async def location_stops(self) -> list[StopInfo]:
+        stops = []
+        for _, row in self.cache.items("ctb-stop"):
+            with self._parse("cached stop"):
+                stops.append(self._stop(row))
+        return stops
+
     async def search_stops(self, query: str) -> list[StopInfo]:
         query = query.strip().casefold()
         if not query:
             return []
-        found = []
-        for _, row in self.cache.items("ctb-stop"):
-            with self._parse("cached stop"):
-                stop = self._stop(row)
-            if _matches_stop(stop, query):
-                found.append(stop)
-        return found
+        return [stop for stop in await self.location_stops() if _matches_stop(stop, query)]
 
     async def get_eta(self, route_stop: RouteStopDetail) -> EtaQueryResult:
         route = route_stop.route

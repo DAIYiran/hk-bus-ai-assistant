@@ -11,6 +11,7 @@ search, and runs in local mode without an LLM API key.
 - **模糊站名检索**：支持繁简转换、中英文站名匹配及常见异写，例如「尖沙嘴」与「尖沙咀」。
 - **AI Tool Calling 与零密钥本地模式**：配置密钥后，模型通过工具查询巴士数据。未配置密钥或模型调用失败时，由本地规则解析问句并查询同一数据层。
 - **对话式 Web 界面**：用自然语言提问，查看路线、候选站点和到站结果，并通过结果卡片继续查询。
+- **定位附近车站**：点击「定位附近車站」并授权浏览器获取位置，或选择尖沙咀、旺角、中环示例。附近卡片显示直线距离，点选车站即可查实时班次。聊天也可问「附近有什麼車快到」或「1A 離我最近的站還有幾分鐘」。定位需要 HTTPS 或 localhost，清除定位后发送的新消息不再携带坐标。附近搜索覆盖九巴及龙运全部站点，以及缓存中仍有效的城巴站点。
 
 ## 系统架构
 
@@ -84,9 +85,10 @@ flowchart LR
 | 方法 | 路径 | 输入和返回内容 |
 | --- | --- | --- |
 | GET | `/api/health` | 服务状态、配置模式及营办商代码 |
-| POST | `/api/chat` | JSON 请求体 `{"message":"101 聯營路線"}`。返回回答、模式及相关结构化结果 |
+| POST | `/api/chat` | JSON 请求体必填 `message`，可同时提供 `latitude` 和 `longitude` 查询当前位置。返回回答、模式及相关结构化结果 |
 | GET | `/api/routes/{route_no}` | 路线详情、站序和联营标记。可选 `operator`、`direction`、`service_type` |
 | GET | `/api/stops/search` | 必填 `q`，可选 `operator`。返回按匹配度排序的站点 |
+| GET | `/api/stops/nearby` | 必填 `lat`、`lng`，可选 `radius_m`（默认 800）、`limit`（默认 8）、`operator`。返回按距离排序的 `nearby_stops`（每项含 `stop`、`distance_m`）及 `warnings` |
 | GET | `/api/eta` | 必填 `operator`、`direction`、`route`、`stop_id`，可选 `service_type`。返回对应路线和站点的 ETA |
 | GET | `/api/stop-eta/{operator}/{stop_id}` | 返回该营办商在指定站点的各路线预计到站时间 |
 

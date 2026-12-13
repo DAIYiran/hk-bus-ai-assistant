@@ -29,6 +29,11 @@ a { color: inherit; }
 .question { justify-self: end; background: var(--navy); color: white; max-width: 90%; }
 .answer { white-space: pre-wrap; line-height: 1.65; }
 .card { display: grid; gap: .65rem; min-width: 0; }
+.location-panel { margin-top: 1rem; }
+.nearby-stops { display: grid; gap: .65rem; }
+.nearby-stops:empty { display: none; }
+.nearby-stop { width: 100%; justify-content: space-between; text-align: left; }
+.nearby-stop .distance { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
 .route-no { font-size: 1.5rem; line-height: 1; }
 button, input { font: inherit; }
 button { min-height: 2.75rem; border: 1px solid #b9c5d1; border-radius: .45rem; padding: .4rem .75rem; color: inherit; background: white; cursor: pointer; }

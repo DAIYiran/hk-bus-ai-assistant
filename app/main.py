@@ -84,7 +84,11 @@ def create_app(registry=None, assistant=None, settings=None) -> FastAPI:
 
     @application.post("/api/chat")
     async def chat(request: ChatRequest):
-        reply = await application.state.assistant.reply(request.message)
+        buses = application.state.assistant
+        if request.latitude is None and request.longitude is None:
+            reply = await buses.reply(request.message)
+        else:
+            reply = await buses.reply(request.message, latitude=request.latitude, longitude=request.longitude)
         now = datetime.now(timezone.utc)
         payload = reply.model_dump(mode="json")
         payload["eta_results"] = [_eta_payload(result, now) for result in reply.eta_results]
@@ -122,6 +126,17 @@ def create_app(registry=None, assistant=None, settings=None) -> FastAPI:
     async def stops(q: str = Query(pattern=r"\S"), operator: Optional[Operator] = None):
         result = await application.state.registry.search_stops(q.strip(), operator)
         return {"matched_stops": rank_stops(q, result.data), "warnings": _warnings(result)}
+
+    @application.get("/api/stops/nearby")
+    async def nearby(
+        lat: float = Query(ge=-90, le=90),
+        lng: float = Query(ge=-180, le=180),
+        radius_m: float = Query(default=800, gt=0, allow_inf_nan=False),
+        limit: int = Query(default=8, ge=1),
+        operator: Optional[Operator] = None,
+    ):
+        result = await application.state.registry.nearby_stops(lat, lng, radius_m, limit, operator)
+        return {"nearby_stops": result.data, "warnings": _warnings(result)}
 
     @application.get("/api/eta")
     async def eta(

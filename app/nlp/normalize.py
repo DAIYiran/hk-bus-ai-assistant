@@ -18,6 +18,7 @@ _OPERATOR = re.compile(
 _ROUTE = re.compile(r"(?<![a-z0-9])[a-z]?\d{1,3}[a-z]?(?![a-z0-9])")
 _DIRECTION = re.compile(r"(?:开往|前往|往|去)\s*|\b(?:towards?|bound for|to)\s+")
 _JOINT_ROUTE = re.compile(r"联营(?:路线)?")
+_NEARBY = re.compile(r"附近|离我最近|距我最近|离当前位置最近|我这里|我这边|\b(?:nearby|near me|closest to me)\b")
 _ETA = re.compile(
     r"还有几分钟|还有多久|有什么车快到|有什么巴士|有什么车|有咩车|哪些车|快到|"
     r"等几耐|几耐|几时|几点|几分钟|多久|到站(?:时间)?|预计到达|到达时间|"
@@ -97,6 +98,7 @@ def extract_query_hints(message: str) -> QueryHints:
     value = _JOINT_ROUTE.sub(" ", value).strip()
     route_match = _ROUTE.search(value)
     route_no = route_match[0].upper() if route_match else None
+    nearby_requested = bool(_NEARBY.search(value))
     eta_requested = bool(_ETA.search(value) or _ENGLISH_ETA_PREFIX.match(value))
     explicit_info = joint_requested or bool(re.search(r"(?:路线|号线)(?:资料|信息|详情|走向)|途经|经过|有哪[些几]站|站点列表|"
                                    r"沿途站|(?:路线|线路)$|\b(?:route info|route stops|stop list)\b", value))
@@ -112,11 +114,14 @@ def extract_query_hints(message: str) -> QueryHints:
         if direction:
             destination = after.lstrip()[direction.end():]
             parts = re.split(r"\s+(?:at|from)\s+|(?:方向|一侧|(?:在|从|于)(?=\S))|"
-                             + _ETA.pattern, destination, maxsplit=1)
+                             + _ETA.pattern + "|" + _NEARBY.pattern, destination, maxsplit=1)
             direction_hint = _clean_stop(parts[0]) or None
             # Keep the stop introducer and ETA wording outside the destination.
             after = destination[len(parts[0]):]
         value = before + " " + after
+
+    if nearby_requested:
+        return QueryHints(operator, route_no, direction_hint, intent="nearby")
 
     value = _ENGLISH_ETA_PREFIX.sub("", value)
     value = _ETA.sub(" ", value)

@@ -15,7 +15,7 @@ from zhconv import convert
 
 from app.config import Settings, get_settings
 from app.models import ChatResponse, Direction, EtaQueryResult, Operator, RouteStopDetail, RouteSummary, StopInfo
-from app.providers.registry import BusRegistry, RegistryResult
+from app.providers.registry import BusRegistry, RegistryResult, distance_m
 
 from .normalize import _name_score, extract_query_hints, normalize_text, rank_stops, score_stop_match
 
@@ -23,6 +23,8 @@ _MAX_TOOL_ROUNDS = 3
 _TIMEOUT = 15.0
 _JOINT_ROUTE_LABEL = "联营路线（九巴 KMB + 城巴 CTB）"
 _NO_ARRIVALS = "目前暂无即将到站班次（可能已过尾班车或未到服务时段）"
+_LOCATION_REQUIRED = "请先点击「定位附近車站」，或选择尖沙咀、旺角、中环等香港示例位置。"
+_NO_NEARBY_STOPS = "这个位置附近没有找到香港巴士站，你可能不在香港境内。"
 _ResultData = TypeVar("_ResultData")
 
 
@@ -76,6 +78,11 @@ class _StopArguments(_Arguments):
     stop_query: str = Field(min_length=1)
 
 
+class _NearbyArguments(_Arguments):
+    route_no: Optional[str] = Field(default=None, pattern=r"^[A-Za-z]?[0-9]{1,3}[A-Za-z]?$")
+    direction_hint: Optional[str] = Field(default=None, min_length=1)
+
+
 _TOOL_SPECS = {
     "find_routes": (_RouteArguments, "Find a Hong Kong bus route and its directions and variants by route number."),
     "get_route_stops": (_RouteArguments, "List ordered stops for the matching route directions and variants."),
@@ -87,6 +94,11 @@ _TOOLS = [
                                      "parameters": arguments.model_json_schema()}}
     for name, (arguments, description) in _TOOL_SPECS.items()
 ]
+_NEARBY_TOOL = {"type": "function", "function": {
+    "name": "get_nearby_arrivals",
+    "description": "Get nearby stops and arrivals using the current location, optionally for a numbered route.",
+    "parameters": _NearbyArguments.model_json_schema(),
+}}
 
 
 class BusAssistant:
@@ -100,18 +112,24 @@ class BusAssistant:
         self.settings = settings if settings is not None else get_settings()
         self.llm_client = llm_client
 
-    async def reply(self, message: str) -> AssistantReply:
+    async def reply(
+        self, message: str, latitude: float | None = None, longitude: float | None = None,
+    ) -> AssistantReply:
+        location = (latitude, longitude) if latitude is not None and longitude is not None else None
+        nearby = extract_query_hints(message).intent == "nearby"
+        if nearby and location is None:
+            return await self._local_reply(message)
         if (self.settings.llm_api_key or "").strip():
             try:
                 if self.llm_client is not None:
-                    return await self._llm_reply(message, self.llm_client)
+                    return await self._llm_reply(message, self.llm_client, location, nearby)
                 async with httpx.AsyncClient() as client:
-                    return await self._llm_reply(message, client)
+                    return await self._llm_reply(message, client, location, nearby)
             except (httpx.HTTPError, httpx.InvalidURL, ValueError):
-                reply = await self._local_reply(message)
+                reply = await self._local_reply(message, location)
                 reply.warnings.append("AI 服务暂不可用，已使用本地查询。")
                 return reply
-        return await self._local_reply(message)
+        return await self._local_reply(message, location)
 
     async def _find_routes(self, args: _RouteArguments, reply: AssistantReply) -> None:
         result = await self.registry.find_routes(args.route_no)
@@ -148,6 +166,9 @@ class BusAssistant:
             return
         best = score_stop_match(query, ranked[0])
         reply.matched_stops = [stop for stop in ranked if score_stop_match(query, stop) >= best - 0.06]
+        await self._matched_route_etas(reply)
+
+    async def _matched_route_etas(self, reply: AssistantReply) -> None:
         keys = {(stop.operator, stop.stop_id) for stop in reply.matched_stops}
         results = await asyncio.gather(*(
             self.registry.get_eta(item) for item in reply.route_stops
@@ -189,6 +210,9 @@ class BusAssistant:
             return
         best = score_stop_match(query, ranked[0])
         reply.matched_stops = [stop for stop in ranked if score_stop_match(query, stop) >= best - 0.10]
+        await self._matched_stop_etas(reply)
+
+    async def _matched_stop_etas(self, reply: AssistantReply) -> None:
         results = await asyncio.gather(*(
             self.registry.get_stop_etas(stop.stop_id, stop.operator) for stop in reply.matched_stops
         ))
@@ -199,10 +223,59 @@ class BusAssistant:
                     "stop_name": stop.name_tc or stop.name_en,
                 })
 
-    async def _local_reply(self, message: str) -> AssistantReply:
+    async def _nearby(
+        self, args: _NearbyArguments, location: tuple[float, float] | None, reply: AssistantReply,
+    ) -> None:
+        if location is None:
+            reply.answer = _LOCATION_REQUIRED
+            return
+        lat, lng = location
+        if args.route_no:
+            await self._find_routes(_RouteArguments(
+                route_no=args.route_no, operator=args.operator, direction_hint=args.direction_hint,
+            ), reply)
+            if not reply.routes:
+                reply.answer = f"未找到符合条件的 {args.route_no} 路线。"
+                return
+            await self._route_stops(reply)
+            if not reply.route_stops:
+                reply.answer = f"暂时无法取得 {args.route_no} 的沿途站资料。"
+                return
+            closest = min(reply.route_stops, key=lambda item: distance_m(lat, lng, item.stop))
+            stop = closest.stop
+            distance = round(distance_m(lat, lng, stop))
+            reply.matched_stops = [stop]
+            await self._matched_route_etas(reply)
+            name = stop.name_tc or stop.name_en
+            reply.answer = (f"{args.route_no} 离你最近的站是 {name}（{distance} 米）。\n"
+                            + self._route_eta_answer(args.route_no, name, reply))
+            return
+
+        stops = reply.collect(await self.registry.nearby_stops(lat, lng, operator=args.operator))
+        if not stops:
+            reply.answer = "暂时无法确认附近有哪些巴士站。" if reply.warnings else _NO_NEARBY_STOPS
+            return
+        reply.matched_stops = [item["stop"] for item in stops]
+        distances = {(item["stop"].operator.value, item["stop"].stop_id): item["distance_m"] for item in stops}
+        await self._matched_stop_etas(reply)
+        for row in reply.stop_etas:
+            row["distance_m"] = distances[row["operator"], row["stop_id"]]
+        names = "、".join(
+            f"{stop.name_tc or stop.name_en}（{distances[stop.operator.value, stop.stop_id]} 米）"
+            for stop in reply.matched_stops
+        )
+        reply.answer = f"附近车站：{names}\n" + self._stop_answer("附近", reply)
+
+    async def _local_reply(
+        self, message: str, location: tuple[float, float] | None = None,
+    ) -> AssistantReply:
         hints = extract_query_hints(message)
         reply = AssistantReply(answer="", mode="local")
-        if hints.intent == "help":
+        if hints.intent == "nearby":
+            await self._nearby(_NearbyArguments(
+                operator=hints.operator, route_no=hints.route_no, direction_hint=hints.direction_hint,
+            ), location, reply)
+        elif hints.intent == "help":
             reply.answer = "可以查路线、沿途站和到站时间。试试「A21 往机场」或「尖沙咀码头下一班车」。"
         elif hints.route_no:
             args = _RouteArguments(route_no=hints.route_no, operator=hints.operator,
@@ -310,11 +383,16 @@ class BusAssistant:
             return f"{names} 暂时无法确认到站班次。"
         return f"{names} {_NO_ARRIVALS}。"
 
-    async def _run_tool(self, name: str, arguments: str) -> AssistantReply:
+    async def _run_tool(
+        self, name: str, arguments: str, location: tuple[float, float] | None = None,
+    ) -> AssistantReply:
+        reply = AssistantReply(answer="", mode="llm")
+        if name == "get_nearby_arrivals":
+            await self._nearby(_NearbyArguments.model_validate_json(arguments), location, reply)
+            return reply
         if name not in _TOOL_SPECS:
             raise ValueError("Unknown bus tool")
         args = _TOOL_SPECS[name][0].model_validate_json(arguments)
-        reply = AssistantReply(answer="", mode="llm")
         if isinstance(args, _StopArguments):
             await self._stop_eta(args, reply)
         else:
@@ -325,7 +403,10 @@ class BusAssistant:
                 await self._route_eta(args.stop_query, reply)
         return reply
 
-    async def _llm_reply(self, message: str, client: httpx.AsyncClient) -> AssistantReply:
+    async def _llm_reply(
+        self, message: str, client: httpx.AsyncClient,
+        location: tuple[float, float] | None = None, nearby: bool = False,
+    ) -> AssistantReply:
         base = (self.settings.llm_base_url or "https://api.openai.com/v1").rstrip("/")
         url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
         messages = [
@@ -334,15 +415,20 @@ class BusAssistant:
                 "有路线号且问某站何时到，用 get_route_stop_eta；只问站点班次用 search_stops_and_eta。"
                 "用户指定目的地时，将其填入 direction_hint。"
                 "用户查询某条路线的到站时间却未提供上车站时，请询问站名。说明联营、没有预计班次和数据源警告，勿编造时刻。"
+                "问当前位置附近的车站、班次或某路线最近的站时，使用 get_nearby_arrivals。"
+                "保留该工具提供的站名、距离和到站信息。"
+                + ("当前已授权定位。" if location is not None else f"当前无定位。{_LOCATION_REQUIRED}")
             )},
             {"role": "user", "content": message},
         ]
         reply = AssistantReply(answer="", mode="llm")
+        used_nearby = False
+        tools = [*_TOOLS, _NEARBY_TOOL] if location is not None else _TOOLS
         for round_no in range(_MAX_TOOL_ROUNDS + 1):
             response = await client.post(
                 url, headers={"Authorization": f"Bearer {self.settings.llm_api_key.strip()}"},
                 json={"model": self.settings.llm_model or "gpt-4o-mini", "messages": messages,
-                      "tools": _TOOLS, "tool_choice": "none" if round_no == _MAX_TOOL_ROUNDS else "auto"},
+                      "tools": tools, "tool_choice": "none" if round_no == _MAX_TOOL_ROUNDS else "auto"},
                 timeout=_TIMEOUT,
             )
             response.raise_for_status()
@@ -352,6 +438,8 @@ class BusAssistant:
             except (KeyError, IndexError, TypeError) as exc:
                 raise ValueError("Invalid chat completion") from exc
             if not assistant.tool_calls:
+                if nearby and not used_nearby:
+                    return await self._local_reply(message, location)
                 if not assistant.content or not assistant.content.strip() or choice.get("finish_reason") in {
                     "length", "content_filter", "tool_calls",
                 }:
@@ -367,11 +455,13 @@ class BusAssistant:
                 raise ValueError("Duplicate tool call ID")
             messages.append(assistant.model_dump(exclude_none=True))
             for call in assistant.tool_calls:
-                result = await self._run_tool(call.function.name, call.function.arguments)
+                result = await self._run_tool(call.function.name, call.function.arguments, location)
+                used_nearby |= call.function.name == "get_nearby_arrivals"
                 reply.merge(result)
                 messages.append({
                     "role": "tool", "tool_call_id": call.id,
-                    "content": json.dumps(result.model_dump(mode="json", exclude={"answer", "mode"}),
+                    "content": json.dumps(result.model_dump(mode="json", exclude={"mode"} if result.answer
+                                                                else {"answer", "mode"}),
                                           ensure_ascii=False),
                 })
         raise ValueError("Tool round limit exceeded")

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import Awaitable, Generic, TypeVar
+from math import asin, cos, radians, sin, sqrt
+from typing import Awaitable, Generic, TypedDict, TypeVar
 
 from app.models import EtaQueryResult, Operator, RouteStopDetail, RouteSummary, StopInfo
 from app.providers.base import BusProviderError
@@ -13,6 +14,19 @@ from app.providers.ctb import CtbProvider
 from app.providers.kmb import KmbProvider
 
 T = TypeVar("T")
+
+
+class NearbyStop(TypedDict):
+    stop: StopInfo
+    distance_m: int
+
+
+def distance_m(latitude: float, longitude: float, stop: StopInfo) -> float:
+    """Great-circle distance in metres using the Haversine formula."""
+    start, end = radians(latitude), radians(stop.latitude)
+    delta_lon = radians(stop.longitude - longitude)
+    haversine = sin((end - start) / 2) ** 2 + cos(start) * cos(end) * sin(delta_lon / 2) ** 2
+    return 2 * 6_371_000 * asin(sqrt(min(1.0, haversine)))
 
 
 @dataclass
@@ -104,6 +118,25 @@ class BusRegistry:
         })
         return RegistryResult(
             [stop for stops in result.data.values() for stop in stops], result.warnings
+        )
+
+    async def nearby_stops(
+        self, latitude: float, longitude: float, radius_m: float = 800,
+        limit: int = 8, operator: Operator | str | None = None,
+    ) -> RegistryResult[list[NearbyStop]]:
+        result = await self._collect({
+            key: self._providers[key].location_stops() for key in self._selected(operator)
+        })
+        ranked = []
+        for stops in result.data.values():
+            for stop in stops:
+                distance = distance_m(latitude, longitude, stop)
+                if distance <= radius_m:
+                    ranked.append((distance, stop))
+        ranked.sort(key=lambda item: item[0])
+        return RegistryResult(
+            [{"stop": stop, "distance_m": round(distance)} for distance, stop in ranked[:limit]],
+            result.warnings,
         )
 
     async def get_stop_etas(

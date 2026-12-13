@@ -209,6 +209,9 @@ class KmbProvider(_OpenBusProvider):
                 for (sequence, _), stop in zip(ordered, stops)
             ]
 
+    async def location_stops(self) -> list[StopInfo]:
+        return list((await self._all_stops()).values())
+
     async def search_stops(self, query: str) -> list[StopInfo]:
         query = query.strip().casefold()
         if not query:
